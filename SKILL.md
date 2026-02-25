@@ -4,7 +4,7 @@ description: Android APK static security analysis with optional MobSF. Covers OW
 compatibility: Java 8+, Python 3.6+, Windows x64.
 metadata:
   author: antigravity-user
-  version: "6.0"
+  version: "7.0"
 ---
 
 # Android Static Analysis Skill
@@ -36,6 +36,23 @@ java -jar <apktool> d -f -o <out>/apktool_output <apk>
 ```
 
 Run both jadx and apktool for every analysis.
+
+---
+
+## Phase -1: Prerequisites (ALWAYS RUN FIRST)
+
+**Before anything else**, run the prerequisite setup script to ensure all tools are installed:
+
+```bash
+python <skill_dir>/scripts/setup_tools.py
+```
+
+- If all tools are already present it exits instantly (idempotent).
+- If a tool is missing it downloads the latest stable release from GitHub automatically.
+- If the script exits with a **non-zero code**, stop and report the error to the user — do not proceed with analysis.
+- Pass `--force` to re-download all tools regardless of current state.
+
+> **Java requirement:** apktool and jadx both require **Java 8+** on the system PATH. If `setup_tools.py` warns that `java` is not found, ask the user to install the JDK before continuing.
 
 ---
 
