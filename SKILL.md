@@ -4,7 +4,7 @@ description: Android APK static security analysis with optional MobSF. Covers OW
 compatibility: Java 8+, Python 3.6+, Windows x64.
 metadata:
   author: antigravity-user
-  version: "7.0"
+  version: "8.0"
 ---
 
 # Android Static Analysis Skill
@@ -39,7 +39,7 @@ Run both jadx and apktool for every analysis.
 
 ---
 
-## Phase -1: Prerequisites (ALWAYS RUN FIRST)
+## Phase 0: Tool Setup (ALWAYS RUN FIRST)
 
 **Before anything else**, run the prerequisite setup script to ensure all tools are installed:
 
@@ -47,9 +47,8 @@ Run both jadx and apktool for every analysis.
 python <skill_dir>/scripts/setup_tools.py
 ```
 
-- If all tools are already present it exits instantly (idempotent).
-- If a tool is missing it downloads the latest stable release from GitHub automatically.
-- If the script exits with a **non-zero code**, stop and report the error to the user — do not proceed with analysis.
+- Checks each tool (apktool, jadx, radare2) — **downloads only if missing**, skips if already installed.
+- If the script exits with a **non-zero code**, stop and report the error to the user — do not proceed.
 - Pass `--force` to re-download all tools regardless of current state.
 
 > **Java requirement:** apktool and jadx both require **Java 8+** on the system PATH. If `setup_tools.py` warns that `java` is not found, ask the user to install the JDK before continuing.
@@ -60,14 +59,41 @@ python <skill_dir>/scripts/setup_tools.py
 
 Work through every phase. Collect intelligence (endpoints, keys, SDKs, cloud services) into `attack_surface.md` throughout.
 
-### Phase 0: Reconnaissance
+### Phase 1: Reconnaissance
 
 Before decompiling, determine:
-- Package name, version, size
-- Technology stack (React Native / Flutter / Cordova / Xamarin / Unity / Native) — check assets/lib after apktool decode
-- APK signing: scheme version, cert subject/validity/algorithm — flag test certs or weak signing
 
-### Phase 0.5: MobSF (Optional)
+```bash
+# Quick APK structure overview — run before anything else
+unzip -l <apk> | grep -E "\.so$|assets/|flutter_assets|index\.android\.bundle|assemblies/|classes.*\.dex"
+
+# APK size
+(Get-Item <apk>).Length / 1MB   # PowerShell
+```
+
+**Technology stack detection (from file listing):**
+
+| Indicator File | Stack |
+|----------------|-------|
+| `assets/index.android.bundle` | React Native |
+| `lib/*/libflutter.so` + `lib/*/libapp.so` | Flutter |
+| `assets/www/index.html` | Cordova / Ionic |
+| `assemblies/*.dll` | Xamarin |
+| `lib/*/libil2cpp.so` | Unity |
+| Only `classes.dex` | Native Java/Kotlin |
+| Multiple `classes2.dex`, `classes3.dex` | Large app / multidex |
+
+**APK signing check:**
+- Scheme v1 only → strip attack risk (flag it)
+- Test / debug cert → never ship to prod
+- Cert validity, issuer, algorithm (flag SHA1 or RSA < 2048)
+
+**SDK versions:**
+- `minSdk < 21` → no TLS 1.2 by default
+- `targetSdk < 30` → `requestLegacyExternalStorage` loophole
+- `targetSdk < 31` → implicit PendingIntents allowed
+
+### Phase 1.5: MobSF (Optional)
 
 ```bash
 python <skill_dir>/scripts/mobsf_scan.py --show-config
@@ -84,11 +110,35 @@ python <skill_dir>/scripts/mobsf_scan.py <url> <api_key> <apk>
 
 Read `mobsf_report.json` — note security score, CVSS, code/manifest/network findings, permissions, secrets. Carry forward as supplementary evidence through all phases. Do not blindly trust MobSF — revalidate everything.
 
-### Phase 1: Decompile
+### Phase 2: Decompile
 
-Run both tools. Confirm success. Note any obfuscation issues.
+```bash
+# Always run both — they complement each other
+<jadx> -d <out>/jadx_output <apk>
+java -jar <apktool> d -f -o <out>/apktool_output <apk>
+```
 
-### Phase 2: Manifest Analysis
+Confirm both succeeded (check for `ERROR` lines / `classes.dex` present in output). Then assess obfuscation level before diving in:
+
+```bash
+# Count classes with single/double-char names (ProGuard/R8 signature)
+find <out>/jadx_output/sources -name "*.java" | xargs grep -l "^public class [a-z][a-z]\? " 2>/dev/null | wc -l
+
+# List top-level source packages — single-char packages = heavy obfuscation
+ls <out>/jadx_output/sources/
+```
+
+| Obfuscation | Signs | Adapt Analysis By |
+|-------------|-------|-------------------|
+| **None** | Full package/class/method names | Standard analysis, full coverage |
+| **Partial (ProGuard)** | Some renamed classes, logic intact | Trace by method signatures + data types |
+| **Full (R8 + minify)** | Single-char names everywhere | Focus on manifest, assets, native libs, MobSF |
+| **Reflection-heavy** | `Class.forName`, `getDeclaredMethod` | Flag dynamic loading; trace at runtime |
+
+Record obfuscation level in report Application Information table.
+
+
+### Phase 3: Manifest Analysis
 
 Read `apktool_output/AndroidManifest.xml` fully. Assess:
 - Debug mode, backup, cleartext traffic flags
@@ -100,47 +150,200 @@ Read `apktool_output/AndroidManifest.xml` fully. Assess:
 - Launch mode + task affinity — task hijacking risk
 - Content provider URI permissions scope
 
-### Phase 3: Source Code Analysis
+### Phase 4: Source Code Analysis
 
 Browse jadx output. Start with auth, crypto, network, security, API, storage packages.
 
 | Area | Key Focus |
 |------|-----------|
-| **3a. Secrets** | Hardcoded API keys, tokens, passwords, certs, encoded credentials. Verify each is real and active before flagging. |
-| **3b. Crypto** | Algorithms, modes, key sizes, hardcoded keys/IVs, secure random usage, custom crypto. |
-| **3c. Network** | TLS everywhere, custom TrustManager/HostnameVerifier (read full impl), cert pinning, token exposure in URLs/logs. |
-| **3d. Storage** | SharedPreferences encryption, SQLite encryption, external storage writes, cache/temp files. |
-| **3e. WebView** | JS enabled, file access, JS interfaces, user-controlled URLs, SSL error handling, mixed content. |
-| **3f. Auth** | Session management, client-side auth bypass, biometric crypto binding, JWT validation. |
-| **3g. Leakage** | Log statements, clipboard, keyboard cache, screenshot protection, crash/analytics payloads. |
-| **3h. Injection** | SQL (rawQuery/execSQL), content provider queries, shell commands with external input. |
-| **3i. IPC** | Implicit intents with sensitive data, PendingIntent mutability, broadcast protection, deep link validation. |
-| **3j. Runtime Protection** | Root/emulator/debugger detection, integrity checks, anti-hook, attestation. Absence matters more for high-value apps. |
-| **3k. Third-Party** | Known CVEs in library versions, SDK data collection scope, inherited permissions. |
+| **4a. Secrets** | Hardcoded API keys, tokens, passwords, certs, encoded credentials. Base64-decode suspicious strings. Verify each is real before flagging. |
+| **4b. Crypto** | Algorithms, modes, padding (`ECB` = instant flag), key sizes, hardcoded keys/IVs, `new Random()` for security, `MD5`/`SHA-1` for integrity, custom crypto. |
+| **4c. Network** | TLS everywhere, read full `TrustManager`/`HostnameVerifier` impls (not just grep — check if check is bypassed), cert pinning presence, cleartext token in URLs/logs. |
+| **4d. Storage** | `SharedPreferences` vs `EncryptedSharedPreferences`, SQLite encryption (`SQLCipher`?), external storage writes, `openFileOutput(MODE_WORLD_READABLE)`, cache/temp files, backup flag. |
+| **4e. WebView** | `setJavaScriptEnabled(true)`, `addJavascriptInterface` (bridge name + methods), `setAllowFileAccess`/`setAllowUniversalAccessFromFileURLs`, user-controlled `loadUrl`, `onReceivedSslError` ignoring errors. |
+| **4f. Auth** | Session management, client-side bypass (`isLoggedIn` boolean), biometric (KeyStore-backed crypto or boolean-only?), JWT `alg:none` / weak secret, token expiry enforced server-side? |
+| **4g. Leakage** | `Log.d/v/i/w/e` with credentials/tokens, clipboard access on sensitive fields, `inputType` on EditTexts, missing `FLAG_SECURE`, crash reporter (Sentry/Firebase) capturing PII. |
+| **4h. Injection** | `rawQuery`/`execSQL` with string concatenation, content provider `selection` params, `Runtime.exec`/`ProcessBuilder` with user input, path traversal in `File()` constructors. |
+| **4i. IPC** | Implicit intents carrying sensitive extras, `FLAG_MUTABLE` PendingIntents, unprotected `sendBroadcast`, deep-link handlers not validating host/path/params. |
+| **4j. Runtime Protection** | Root (`RootBeer`/manual check), emulator (`Build.FINGERPRINT`), debugger (`isDebuggerConnected`), APK signature check, Play Integrity / SafetyNet attestation. Absence = finding for financial apps. |
+| **4k. Third-Party SDKs** | SDK versions in `build.gradle` — check against known CVEs. Analytics (Firebase, Amplitude, Mixpanel) — what data is sent? Advertising SDKs — permissions scope? |
+| **4l. Kotlin Specifics** | `companion object` or `object` storing secrets as `const val`. `lazy {}` initialising crypto with insecure params. `GlobalScope.launch` for network calls (lifecycle leak). `@Serializable` data classes logging PII via `toString()`. `runBlocking` on main thread (crash risk). |
 
-### Phase 4: Native Libraries
 
-For each `.so` in `apktool_output/lib/`:
+### Phase 5: Native Libraries
 
-| Check | Command | Look For |
-|-------|---------|----------|
-| Protection flags | `rabin2 -I` | PIE, canary, NX, RELRO, stripped |
-| Dangerous imports | `rabin2 -i` | system(), exec*, popen(), dlopen(), gets, strcpy, sprintf |
-| Embedded strings | `rabin2 -zz` | URLs, credentials, debug strings, security tool references |
+For **every** `.so` file found under `apktool_output/lib/` (all ABI folders: `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`):
 
-Flutter `libapp.so` — Dart string constants survive compilation, scan thoroughly.
+#### 5a. Binary Protection Flags
+```bash
+rabin2 -I <so_file>
+```
+| Flag | Secure Value | Risk if Missing |
+|------|-------------|------------------|
+| `pic` / PIE | true | Predictable load address, ROP chains easier |
+| `canary` | true | Stack smashing undetected |
+| `nx` | true | Stack/heap shellcode execution |
+| `relro` | full | GOT overwrite attacks possible |
+| `stripped` | true | Symbol names help attackers |
 
-### Phase 5: Resources & Assets
+Flag every library where `pic=false`, `canary=false`, `nx=false`, or `relro=none/partial`.
+
+#### 5b. Dangerous Imports
+```bash
+rabin2 -i <so_file> | grep -iE "system|exec|popen|dlopen|gets|strcpy|strcat|sprintf|scanf|memcpy|memmove|fork"
+```
+Focus on:
+- `system()`, `popen()`, `execve()` / `execl*()` — command injection risk
+- `dlopen()` / `dlsym()` — dynamic loading, hooking surface
+- `gets()`, `strcpy()`, `sprintf()` — classic buffer overflow sinks
+- `JNI_OnLoad` — entry point, look for suspicious init logic
+
+#### 5c. Exported Symbols & JNI Registration
+```bash
+rabin2 -E <so_file> | grep -i "Java_"
+```
+List all JNI method exports (`Java_<package>_<class>_<method>`). Cross-reference with Java source to confirm each native method's purpose and identify undocumented native calls.
+
+#### 5d. String Extraction (Full)
+```bash
+# All strings (including wide/unicode)
+rabin2 -zz <so_file>
+
+# Fallback if rabin2 unavailable
+strings -n 6 <so_file>
+```
+Search output for:
+```bash
+rabin2 -zz <so_file> | grep -iE "http|https|ftp|ws://|api|key|secret|token|pass|auth|BEGIN|-----|\.pem|debug|frida|xposed|substrate|root|su "
+```
+Flag: URLs, API endpoints, base64 blobs, embedded certificates, security tool references (Frida, Xposed, Substrate), root/jailbreak strings, debug backdoors.
+
+#### 5e. Embedded Certificates & Keys
+```bash
+rabin2 -zz <so_file> | grep -E "BEGIN (CERTIFICATE|PRIVATE KEY|PUBLIC KEY|RSA)"
+# Also check for base64 blobs >= 100 chars
+rabin2 -zz <so_file> | awk 'length($NF) > 100'
+```
+
+#### 5f. Framework-Specific
+- **Flutter** (`libapp.so`) — Dart AOT binary retains string constants. Run full `rabin2 -zz` + grep for endpoints, keys, and hardcoded config. Strings survive compilation.
+- **React Native** (`libjsi.so`, `libhermes.so`) — note presence; actual JS bundle is in assets.
+- **Unity** (`libil2cpp.so`) — IL2CPP metadata strings. Use `rabin2 -zz` and look for API endpoints, encryption keys in metadata.
+- **Xamarin** (`libmonodroid.so`, `libmono*.so`) — note presence; actual .NET assemblies are in `assemblies/`.
+
+### Phase 5.5: Resources & Assets
 
 - `res/values/strings.xml`, `res/xml/network_security_config.xml`, `res/xml/file_paths.xml`
 - `res/raw/`, `assets/`, `google-services.json`
 - Any `.properties`, `.json`, `.pem`, `.crt`, `.p12`, `.jks`, `.keystore` files
 - React Native: `assets/index.android.bundle` — search for secrets, endpoints, debug gates
 - Cordova: `assets/www/config.xml` + JS source
-- Xamarin: note presence, flag that full analysis needs additional tooling
+- Xamarin: `assemblies/` — note presence, flag that full analysis needs additional tooling
 - `res/layout/` EditText fields — check `inputType` for sensitive inputs
 
-### Phase 6: Revalidation (MANDATORY)
+### Phase 6: Attack Surface Compilation
+
+> Consolidate **all intelligence gathered across every phase** into `attack_surface.md`. This is the document the pentester takes into dynamic testing. Every item here must be actionable.
+
+#### 6a. Endpoint & URL Inventory
+For every URL found across all phases:
+
+```bash
+# Collect all URLs from source + assets + resources in one pass
+grep -rhn "http://\|https://\|ws://\|wss://\|ftp://" <jadx_output>/sources/ --include="*.java" | sort -u
+grep -rhn "http://\|https://" <apktool_output>/res/ <apktool_output>/assets/ | sort -u
+grep -o 'https\?://[^"'\'' >]*' <apktool_output>/assets/index.android.bundle 2>/dev/null | sort -u
+rabin2 -zz <so_file> | grep -oE 'https?://[^ ]+' | sort -u
+```
+
+Categorise every URL:
+| Category | Examples | Pentester Action |
+|----------|---------|------------------|
+| Production API | `api.example.com/v2/` | IDOR, auth bypass, rate limit |
+| Staging / Dev / QA | `staging.`, `dev.`, `qa.`, `uat.`, `sandbox.` | Often no auth, real data |
+| Internal / Private IP | `10.x`, `192.168.x`, `172.16-31.x` | Pivot from compromised device |
+| Firebase / RTDB | `.firebaseio.com` | `GET /.json` — open read? |
+| S3 / GCS / Azure Blob | `.amazonaws.com`, `storage.googleapis.com`, `.blob.core.windows.net` | Public bucket listing? |
+| OAuth / SSO | `/oauth`, `/authorize`, `/token` | Token leakage, PKCE bypass |
+| Payment / Fintech | stripe, braintree, razorpay | Amount tampering |
+| WebSocket | `ws://`, `wss://` | Message injection, no auth? |
+| GraphQL | `/graphql` | Introspection enabled? |
+| Deep Link | custom scheme handlers | Parameter injection |
+
+#### 6b. Secrets & Keys to Verify
+For each hardcoded key or credential found:
+| Type | Static Finding | Dynamic Verification |
+|------|---------------|---------------------|
+| Google API key | `AIza...` | `curl "https://maps.googleapis.com/maps/api/geocode/json?address=test&key=<KEY>"` |
+| AWS key | `AKIA...` | `aws sts get-caller-identity --no-verify-ssl` |
+| Firebase key | firebaseio URL | `GET https://<project>.firebaseio.com/.json` |
+| Stripe key | `sk_live_...` | `curl https://api.stripe.com/v1/charges -u <KEY>:` |
+| JWT secret | static signing key | Forge token, change claims |
+| Hardcoded creds | username/password | Try against login endpoint |
+| SSL pinning key | cert hash in code | Burp + SSL Kill Switch |
+
+#### 6c. IPC Attack Surface
+List every exported component:
+- **Exported Activities** — send crafted intents, check for auth bypass or data exfiltration
+- **Exported Services** — bind without permission, inject commands
+- **Broadcast Receivers** — send spoofed broadcasts, check for privilege escalation
+- **Content Providers** — query `content://<authority>/` directly via `adb shell content query`
+- **Deep Links** — trigger with malformed / overlong values, check for open redirect
+- **PendingIntents** — FLAG_MUTABLE without explicit intent → hijackable
+
+```bash
+# ADB: test exported activity directly
+adb shell am start -n <package>/<activity>
+# Test content provider
+adb shell content query --uri content://<authority>/
+# Send deep link
+adb shell am start -a android.intent.action.VIEW -d "<scheme>://<host>/<path>?param=../../../etc"
+```
+
+#### 6d. Auth & Session Intel
+Record for use in dynamic testing:
+- Login endpoint + method + request format
+- Token format (JWT? Parse header/payload — note `alg`, claims, expiry)
+- Token storage location (SharedPrefs file name, DB table, EncryptedSharedPrefs?)
+- Refresh + logout endpoints
+- MFA mechanism (TOTP? SMS? Biometric?)
+- Password reset flow + token predictability
+- OAuth client ID / secret exposed?
+- Certificate pinning present? (note pin hash + library used)
+
+#### 6e. Crypto Inventory for Dynamic Verification
+For each crypto primitive found statically:
+- Algorithm + mode + padding (flag ECB, CBC without integrity, MD5, SHA1)
+- Key source (hardcoded? derived? KeyStore?)
+- IV/nonce source (static? random? counter?)
+- Verify at runtime: does the app actually use these, or are they dead code?
+
+#### 6f. Data Flows to Trace
+Priority items a pentester must trace at runtime:
+| Data | Where to Intercept | What to Look For |
+|------|-------------------|------------------|
+| Login credentials | Burp on POST to auth endpoint | Plaintext? Weak encoding? |
+| Session token | Auth response headers / body | JWT? Opaque? Expiry? |
+| PII (name, email, DOB) | API responses | Over-sharing? IDOR? |
+| Payment data | Payment endpoint | Amount param tampering? |
+| Device fingerprint | Registration / telemetry | PII in analytics? |
+| File uploads | Upload endpoint | Path traversal? MIME unrestricted? |
+| Logs | `adb logcat` during use | Tokens, PII, stack traces? |
+| SharedPrefs | `adb shell run-as <pkg>` | Sensitive data unencrypted? |
+
+#### 6g. Runtime Security Checks
+| Check | Tool | Commands |
+|-------|------|----------|
+| Root detection bypass | Magisk + MagiskHide / Shamiko | Install app on rooted device |
+| SSL pinning bypass | Frida + `ssl-kill-switch2` | Intercept traffic in Burp |
+| Debugger attach | `adb jdwp` + jdb | Attach after `android:debuggable=true` repack |
+| Emulator bypass | Frida hook `Build` fields | Run on emulator |
+| Integrity / attestation bypass | Frida hook `PackageManager` | Repackaged app still runs? |
+| Biometric bypass | Frida hook `BiometricPrompt` | Skip to success callback |
+| Clipboard sniff | ADB + manual | Copy password field → paste elsewhere |
+| Screenshot test | Recent apps screen | FLAG_SECURE enforced? |
+
+### Phase 7: Revalidation (MANDATORY)
 
 **Step 1 — Full Re-Scan (do this before reviewing any previous findings)**
 
@@ -187,8 +390,16 @@ grep -rn "PendingIntent\|FLAG_MUTABLE\|sendBroadcast\|startActivity\|DexClassLoa
 # === DEVELOPER ARTIFACTS ===
 grep -rn "TODO\|FIXME\|HACK\|XXX\|TEMP\|DEBUG\|test@\|admin\|password123" <jadx_output>/sources/ --include="*.java" -i
 
-# === NATIVE LIBS (run for each .so) ===
-# rabin2 -zz <so_file> | grep -E 'http|https|key|secret|token|pass|AUTH|BEGIN'
+# === NATIVE LIBS — re-run for every .so in all ABI folders ===
+for so in <apktool_output>/lib/**/*.so; do
+  echo "=== $so ==="
+  rabin2 -zz "$so" | grep -iE "http|https|key|secret|token|pass|auth|BEGIN|frida|xposed|substrate|root|su "
+done
+
+# Binary protection flags summary across all libs
+for so in <apktool_output>/lib/**/*.so; do
+  echo "=== $so ===" && rabin2 -I "$so" | grep -E "pic|canary|nx|relro|stripped"
+done
 ```
 
 Check ALL of the following file types you may not have read yet:

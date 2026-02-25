@@ -5,13 +5,12 @@ setup_tools.py — First-time prerequisite installer for Android Static Analysis
 Downloads apktool, jadx, and radare2 into the skill's tools/ directory.
 
 Usage:
-    python setup_tools.py [--force]
-
-Options:
-    --force     Re-download all tools even if already installed.
+    python setup_tools.py           # Install missing tools, skip installed ones
+    python setup_tools.py --force   # Re-download all tools regardless
+    python setup_tools.py --check   # Show installation status without downloading
 
 Exit codes:
-    0  All tools ready.
+    0  All tools ready (or --check completed).
     1  One or more tools failed to install.
 """
 
@@ -92,17 +91,21 @@ def _extract_zip(zip_path: Path, dest_dir: Path) -> None:
         zf.extractall(dest_dir)
 
 
-def _check_java() -> bool:
-    """Return True if java is available on PATH."""
+def _check_java() -> tuple[bool, str]:
+    """Return (available, version_string) for java on PATH."""
     try:
         result = subprocess.run(
             ["java", "-version"],
             capture_output=True,
+            text=True,
             timeout=10,
         )
-        return result.returncode == 0
+        if result.returncode == 0:
+            version_line = (result.stderr or result.stdout).splitlines()[0].strip()
+            return True, version_line
+        return False, ""
     except (FileNotFoundError, subprocess.TimeoutExpired):
-        return False
+        return False, ""
 
 
 # ──────────────────────────────────────────────
@@ -242,12 +245,44 @@ def install_radare2(force: bool) -> bool:
 
 
 # ──────────────────────────────────────────────
+# Status check (--check mode)
+# ──────────────────────────────────────────────
+
+def _check_status() -> None:
+    """Print current installation status for all tools — no downloads."""
+    tools = {
+        "apktool": (TOOLS_DIR / "apktool" / "apktool.jar", APKTOOL_VERSION),
+        "jadx":    (TOOLS_DIR / "jadx" / "bin" / "jadx.bat",       "latest"),
+        "radare2": (TOOLS_DIR / "radare2" / "bin" / "rabin2.exe",   RADARE2_VERSION),
+    }
+    all_ok = True
+    for name, (sentinel, ver) in tools.items():
+        if sentinel.exists():
+            _print("✅", f"{name:<10}  v{ver:<12}  → {sentinel}")
+        else:
+            _print("❌", f"{name:<10}  NOT INSTALLED  (expected: {sentinel})")
+            all_ok = False
+    print()
+    if all_ok:
+        _print("✅", "All tools present. Use --force to re-download.")
+    else:
+        _print("⚠️ ", "Some tools missing. Run without --check to install them.")
+
+
+# ──────────────────────────────────────────────
 # Entry point
 # ──────────────────────────────────────────────
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Install analysis tools for the Android Static Analysis Skill.")
+    parser = argparse.ArgumentParser(
+        description="Install analysis tools for the Android Static Analysis Skill.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="  (no flags)   Install missing tools, skip installed ones\n"
+               "  --force      Re-download all tools regardless\n"
+               "  --check      Show status without downloading",
+    )
     parser.add_argument("--force", action="store_true", help="Re-download all tools even if already present.")
+    parser.add_argument("--check", action="store_true", help="Show installation status without downloading.")
     args = parser.parse_args()
 
     print()
@@ -257,11 +292,19 @@ def main() -> int:
     print(f"  Tools directory: {TOOLS_DIR}")
     print()
 
-    # Java check (required by apktool + jadx)
-    if not _check_java():
+    # Java check — display version string if found
+    java_ok, java_ver = _check_java()
+    if java_ok:
+        _print("✅", f"Java: {java_ver}")
+    else:
         _print("⚠️ ", "WARNING: 'java' not found on PATH.")
         _print("   ", "apktool and jadx require Java 8+. Install JDK and retry.")
-        print()
+    print()
+
+    # --check mode: show status only, no downloads
+    if args.check:
+        _check_status()
+        return 0
 
     results = {}
 
