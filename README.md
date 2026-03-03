@@ -108,11 +108,21 @@ python setup_tools.py --force
 
 ---
 
-## Usage
+## Usage & Prompt Examples
 
 1. Open Antigravity and start a new conversation.
-2. The agent will automatically detect and use this skill when asked to analyse an APK.
-3. Provide the path to the APK file when prompted.
+2. The agent will automatically detect and use this skill when you ask it to analyze an APK.
+
+**Example Prompts:**
+
+*Standard static analysis:*
+> "Analyze this APK for security vulnerabilities using your android static analysis skill. The file is located at `C:\Users\admin\Downloads\app-release.apk`."
+
+*Analysis with MobSF integration (First time / Setting config):*
+> "Run a full static pentest on `C:\Users\admin\Downloads\target.apk`. I have a local instance of MobSF running. Please use `http://127.0.0.1:8000` as the MobSF IP and `YOUR_MOBSF_API_KEY_HERE` as the API key to supplement your static findings."
+
+*Analysis with MobSF integration (Using saved config):*
+> "Please analyze `/tmp/app.apk` and include MobSF scanning using my previously saved config."
 
 ---
 

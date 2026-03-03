@@ -11,6 +11,11 @@ metadata:
 
 Decompile the APK, analyze everything, produce two output files. Think like a penetration tester — assess severity, exploitability, and risk from full context. No false positives.
 
+> **Important Note for Windows Users & AI Agents**:
+> All command examples in this guide are provided in Windows **PowerShell** syntax.
+> - **AI Agents:** Do NOT run these PowerShell scripts using `run_command` as they can be slow. ALWAYS translate these searches and use your built-in `grep_search`, `find_by_name`, and `list_dir` tools directly.
+> - **Human Pentester:** You can copy-paste these PowerShell commands, but for maximum speed, it is highly recommended to install `ripgrep` (`choco install ripgrep`) and use `rg` instead of `Select-String`.
+
 ---
 
 ## Tools
@@ -21,13 +26,15 @@ Skill directory: `c:\Users\admin\.gemini\antigravity\skills\androidstaticanalysi
 <skill_dir>/tools/jadx/bin/jadx.bat          # DEX → Java
 <skill_dir>/tools/apktool/apktool.jar        # APK → manifest, resources, smali, assets
 <skill_dir>/tools/radare2/bin/rabin2.exe     # Native .so analysis
+<skill_dir>/tools/blutter/blutter.py         # Dart AOT decompilation (Flutter)
+<skill_dir>/tools/hermes-dec/hbc-decompiler  # Hermes bytecode decompilation (React Native)
 <skill_dir>/scripts/mobsf_scan.py            # MobSF REST API helper
 ```
 
-```bash
+```powershell
 # Decompile
-<jadx> -d <out>/jadx_output <apk>
-java -jar <apktool> d -f -o <out>/apktool_output <apk>
+<jadx> -d <out>\jadx_output <apk>
+java -jar <apktool> d -f -o <out>\apktool_output <apk>
 
 # Native libs
 <rabin2> -I <so>    # protection flags
@@ -47,7 +54,7 @@ Run both jadx and apktool for every analysis.
 python <skill_dir>/scripts/setup_tools.py
 ```
 
-- Checks each tool (apktool, jadx, radare2) — **downloads only if missing**, skips if already installed.
+- Checks each tool (apktool, jadx, radare2, blutter, hermes-dec) — **downloads only if missing**, skips if already installed. Also checks for Semgrep.
 - If the script exits with a **non-zero code**, stop and report the error to the user — do not proceed.
 - Pass `--force` to re-download all tools regardless of current state.
 
@@ -63,20 +70,20 @@ Work through every phase. Collect intelligence (endpoints, keys, SDKs, cloud ser
 
 Before decompiling, determine:
 
-```bash
+```powershell
 # Quick APK structure overview — run before anything else
-unzip -l <apk> | grep -E "\.so$|assets/|flutter_assets|index\.android\.bundle|assemblies/|classes.*\.dex"
+tar -tf <apk> | Select-String -Pattern "\.so$|assets/|flutter_assets|index\.android\.bundle|assemblies/|classes.*\.dex"
 
 # APK size
-(Get-Item <apk>).Length / 1MB   # PowerShell
+(Get-Item <apk>).Length / 1MB
 ```
 
 **Technology stack detection (from file listing):**
 
 | Indicator File | Stack |
 |----------------|-------|
-| `assets/index.android.bundle` | React Native |
-| `lib/*/libflutter.so` + `lib/*/libapp.so` | Flutter |
+| `assets/index.android.bundle` | React Native (Check for `libhermes.so` — indicates Hermes bytecode) |
+| `lib/*/libflutter.so` + `lib/*/libapp.so` | Flutter (Requires Blutter for Dart AOT decompilation) |
 | `assets/www/index.html` | Cordova / Ionic |
 | `assemblies/*.dll` | Xamarin |
 | `lib/*/libil2cpp.so` | Unity |
@@ -93,7 +100,15 @@ unzip -l <apk> | grep -E "\.so$|assets/|flutter_assets|index\.android\.bundle|as
 - `targetSdk < 30` → `requestLegacyExternalStorage` loophole
 - `targetSdk < 31` → implicit PendingIntents allowed
 
-### Phase 1.5: MobSF (Optional)
+### Phase 1.5: Optional Scanners (Semgrep & MobSF)
+
+**Semgrep (Highly Recommended):**
+Run Semgrep to catch data-flow vulnerabilities like Intent Redirection and ZipSlip efficiently.
+```bash
+semgrep --config "p/android" <out>/jadx_output/sources
+```
+
+**MobSF:**
 
 ```bash
 python <skill_dir>/scripts/mobsf_scan.py --show-config
@@ -120,12 +135,12 @@ java -jar <apktool> d -f -o <out>/apktool_output <apk>
 
 Confirm both succeeded (check for `ERROR` lines / `classes.dex` present in output). Then assess obfuscation level before diving in:
 
-```bash
+```powershell
 # Count classes with single/double-char names (ProGuard/R8 signature)
-find <out>/jadx_output/sources -name "*.java" | xargs grep -l "^public class [a-z][a-z]\? " 2>/dev/null | wc -l
+Get-ChildItem -Path <out>\jadx_output\sources -Filter "*.java" -Recurse | Select-String -Pattern "^public class [a-z][a-z]? " | Measure-Object
 
 # List top-level source packages — single-char packages = heavy obfuscation
-ls <out>/jadx_output/sources/
+Get-ChildItem -Path <out>\jadx_output\sources\
 ```
 
 | Obfuscation | Signs | Adapt Analysis By |
@@ -138,17 +153,39 @@ ls <out>/jadx_output/sources/
 Record obfuscation level in report Application Information table.
 
 
+### Phase 2.5: Framework-Specific Decompilation
+
+Based on the technology stack detected in Phase 1, extract framework-specific logic before further analysis:
+
+**If React Native (Hermes engine detected):**
+If `lib/*/libhermes.so` is present, `index.android.bundle` is likely compiled Hermes bytecode rather than plain JavaScript.
+```bash
+# Decompile Hermes bytecode to readable JS
+<skill_dir>/tools/hermes-dec/hbc-decompiler <out>/apktool_output/assets/index.android.bundle <out>/hermes_output/
+```
+*Note: Use the decompiled JS in `<out>/hermes_output/` to inspect strings, endpoints, and logic instead of grep-ing the binary bundle.* 
+
+**If Flutter:**
+If `lib/*/libflutter.so` and `libapp.so` are present, `libapp.so` contains compiled Dart AOT code.
+```bash
+# Identify architecture (e.g., arm64-v8a)
+# Run Blutter on the directory containing libapp.so and libflutter.so
+python <skill_dir>/tools/blutter/blutter.py <out>/apktool_output/lib/<architecture> <out>/blutter_output/
+```
+*Note: Blutter extracts Dart classes, object definitions, and strings. Browse `<out>/blutter_output/` for API endpoints, hardcoded credentials, and business logic.*
+
 ### Phase 3: Manifest Analysis
 
 Read `apktool_output/AndroidManifest.xml` fully. Assess:
-- Debug mode, backup, cleartext traffic flags
-- Network security config (read the referenced XML)
+- Debug mode (`android:debuggable="true"`), backup (`android:allowBackup="true"`), cleartext traffic flags
+- Network security config (read the referenced XML for `<certificates src="user" />` or `<base-config cleartextTrafficPermitted="true">`)
 - Min/target SDK versions
 - All exported components (activities, services, receivers, providers) — check permissions
 - Requested permissions — flag unnecessary ones
-- Deep links and URL schemes — hijacking risk
-- Launch mode + task affinity — task hijacking risk
-- Content provider URI permissions scope
+- Deep links, URL schemes, and **Android App Links** (check for `android:autoVerify="true"` inside intent filters) — hijacking risk. Note to verify `assetlinks.json` later.
+- Launch mode (`singleInstance`, `singleTask`) + `taskAffinity` — task hijacking / StrandHogg vulnerability risk.
+- Content provider URI permissions scope.
+- `<meta-data>` tags — check for hardcoded API keys or secrets directly in the manifest.
 
 ### Phase 4: Source Code Analysis
 
@@ -161,10 +198,10 @@ Browse jadx output. Start with auth, crypto, network, security, API, storage pac
 | **4c. Network** | TLS everywhere, read full `TrustManager`/`HostnameVerifier` impls (not just grep — check if check is bypassed), cert pinning presence, cleartext token in URLs/logs. |
 | **4d. Storage** | `SharedPreferences` vs `EncryptedSharedPreferences`, SQLite encryption (`SQLCipher`?), external storage writes, `openFileOutput(MODE_WORLD_READABLE)`, cache/temp files, backup flag. |
 | **4e. WebView** | `setJavaScriptEnabled(true)`, `addJavascriptInterface` (bridge name + methods), `setAllowFileAccess`/`setAllowUniversalAccessFromFileURLs`, user-controlled `loadUrl`, `onReceivedSslError` ignoring errors. |
-| **4f. Auth** | Session management, client-side bypass (`isLoggedIn` boolean), biometric (KeyStore-backed crypto or boolean-only?), JWT `alg:none` / weak secret, token expiry enforced server-side? |
-| **4g. Leakage** | `Log.d/v/i/w/e` with credentials/tokens, clipboard access on sensitive fields, `inputType` on EditTexts, missing `FLAG_SECURE`, crash reporter (Sentry/Firebase) capturing PII. |
-| **4h. Injection** | `rawQuery`/`execSQL` with string concatenation, content provider `selection` params, `Runtime.exec`/`ProcessBuilder` with user input, path traversal in `File()` constructors. |
-| **4i. IPC** | Implicit intents carrying sensitive extras, `FLAG_MUTABLE` PendingIntents, unprotected `sendBroadcast`, deep-link handlers not validating host/path/params. |
+| **4f. Auth** | Session management, client-side bypass (`isLoggedIn` boolean), biometric (KeyStore-backed `CryptoObject` or boolean-only?), JWT `alg:none` / weak secret, token expiry enforced server-side? |
+| **4g. Leakage & UI** | `Log.d/v/i/w/e` with credentials/tokens, clipboard access on sensitive fields, `inputType` on EditTexts, missing `FLAG_SECURE`, Tapjacking (`filterTouchesWhenObscured="true"` / `SYSTEM_ALERT_WINDOW`), crash reporter (Sentry/Firebase) capturing PII. |
+| **4h. Injection** | `rawQuery`/`execSQL` with string concatenation, `SimpleSQLiteQuery`/`SupportSQLiteQuery` with dynamic arguments (Room DB SQLi), content provider `selection` params, `Runtime.exec`/`ProcessBuilder` with user input, path traversal in `File()` constructors, unprotected `ZipInputStream` (ZipSlip checking for `../`). |
+| **4i. IPC & URIs** | Implicit intents carrying sensitive extras, `FLAG_MUTABLE` PendingIntents, unprotected `sendBroadcast`, deep-link handlers not validating host/path/params. **Intent Redirection:** `getParcelableExtra(..., Intent.class)` passed directly to `startActivity`. **URI Theft:** `FLAG_GRANT_READ_URI_PERMISSION` mishandling on intents. **Android 13+ Broadcasts:** Using `registerReceiver` without `RECEIVER_EXPORTED` flags. |
 | **4j. Runtime Protection** | Root (`RootBeer`/manual check), emulator (`Build.FINGERPRINT`), debugger (`isDebuggerConnected`), APK signature check, Play Integrity / SafetyNet attestation. Absence = finding for financial apps. |
 | **4k. Third-Party SDKs** | SDK versions in `build.gradle` — check against known CVEs. Analytics (Firebase, Amplitude, Mixpanel) — what data is sent? Advertising SDKs — permissions scope? |
 | **4l. Kotlin Specifics** | `companion object` or `object` storing secrets as `const val`. `lazy {}` initialising crypto with insecure params. `GlobalScope.launch` for network calls (lifecycle leak). `@Serializable` data classes logging PII via `toString()`. `runBlocking` on main thread (crash risk). |
@@ -189,8 +226,8 @@ rabin2 -I <so_file>
 Flag every library where `pic=false`, `canary=false`, `nx=false`, or `relro=none/partial`.
 
 #### 5b. Dangerous Imports
-```bash
-rabin2 -i <so_file> | grep -iE "system|exec|popen|dlopen|gets|strcpy|strcat|sprintf|scanf|memcpy|memmove|fork"
+```powershell
+rabin2 -i <so_file> | Select-String -Pattern "(?i)system|exec|popen|dlopen|gets|strcpy|strcat|sprintf|scanf|memcpy|memmove|fork"
 ```
 Focus on:
 - `system()`, `popen()`, `execve()` / `execl*()` — command injection risk
@@ -199,8 +236,8 @@ Focus on:
 - `JNI_OnLoad` — entry point, look for suspicious init logic
 
 #### 5c. Exported Symbols & JNI Registration
-```bash
-rabin2 -E <so_file> | grep -i "Java_"
+```powershell
+rabin2 -E <so_file> | Select-String -Pattern "(?i)Java_"
 ```
 List all JNI method exports (`Java_<package>_<class>_<method>`). Cross-reference with Java source to confirm each native method's purpose and identify undocumented native calls.
 
@@ -213,21 +250,21 @@ rabin2 -zz <so_file>
 strings -n 6 <so_file>
 ```
 Search output for:
-```bash
-rabin2 -zz <so_file> | grep -iE "http|https|ftp|ws://|api|key|secret|token|pass|auth|BEGIN|-----|\.pem|debug|frida|xposed|substrate|root|su "
+```powershell
+rabin2 -zz <so_file> | Select-String -Pattern "(?i)http|https|ftp|ws://|api|key|secret|token|pass|auth|BEGIN|-----|\.pem|debug|frida|xposed|substrate|root|su "
 ```
 Flag: URLs, API endpoints, base64 blobs, embedded certificates, security tool references (Frida, Xposed, Substrate), root/jailbreak strings, debug backdoors.
 
 #### 5e. Embedded Certificates & Keys
-```bash
-rabin2 -zz <so_file> | grep -E "BEGIN (CERTIFICATE|PRIVATE KEY|PUBLIC KEY|RSA)"
+```powershell
+rabin2 -zz <so_file> | Select-String -Pattern "BEGIN (CERTIFICATE|PRIVATE KEY|PUBLIC KEY|RSA)"
 # Also check for base64 blobs >= 100 chars
-rabin2 -zz <so_file> | awk 'length($NF) > 100'
+rabin2 -zz <so_file> | Where-Object { $_.Line.Length -gt 100 }
 ```
 
 #### 5f. Framework-Specific
-- **Flutter** (`libapp.so`) — Dart AOT binary retains string constants. Run full `rabin2 -zz` + grep for endpoints, keys, and hardcoded config. Strings survive compilation.
-- **React Native** (`libjsi.so`, `libhermes.so`) — note presence; actual JS bundle is in assets.
+- **Flutter** (`libapp.so`) — Use Blutter output from Phase 2.5 for logic mapping. Fallback to `rabin2 -zz` only if Blutter fails.
+- **React Native** (`libjsi.so`, `libhermes.so`) — If Hermes is used, rely on `hermes-dec` output from Phase 2.5; otherwise, analyze the plaintext `assets/index.android.bundle`.
 - **Unity** (`libil2cpp.so`) — IL2CPP metadata strings. Use `rabin2 -zz` and look for API endpoints, encryption keys in metadata.
 - **Xamarin** (`libmonodroid.so`, `libmono*.so`) — note presence; actual .NET assemblies are in `assemblies/`.
 
@@ -248,12 +285,15 @@ rabin2 -zz <so_file> | awk 'length($NF) > 100'
 #### 6a. Endpoint & URL Inventory
 For every URL found across all phases:
 
-```bash
+```powershell
 # Collect all URLs from source + assets + resources in one pass
-grep -rhn "http://\|https://\|ws://\|wss://\|ftp://" <jadx_output>/sources/ --include="*.java" | sort -u
-grep -rhn "http://\|https://" <apktool_output>/res/ <apktool_output>/assets/ | sort -u
-grep -o 'https\?://[^"'\'' >]*' <apktool_output>/assets/index.android.bundle 2>/dev/null | sort -u
-rabin2 -zz <so_file> | grep -oE 'https?://[^ ]+' | sort -u
+Get-ChildItem -Path <jadx_output>\sources -Filter *.java -Recurse | Select-String -Pattern "http://|https://|ws://|wss://|ftp://" | Select-Object -ExpandProperty Line -Unique
+Get-ChildItem -Path <apktool_output>\res, <apktool_output>\assets -File -Recurse | Select-String -Pattern "http://|https://" | Select-Object -ExpandProperty Line -Unique
+# For React Native plaintext bundle
+Select-String -Path <apktool_output>\assets\index.android.bundle -Pattern "https?://[^\"' >]*" -AllMatches | Select-Object -ExpandProperty Matches | Select-Object -ExpandProperty Value -Unique
+# For Hermes / Flutter (search decompiled output directory if used)
+Get-ChildItem -Path <out>\hermes_output, <out>\blutter_output -File -Recurse -ErrorAction SilentlyContinue | Select-String -Pattern "http://|https://" | Select-Object -ExpandProperty Line -Unique
+rabin2 -zz <so_file> | Select-String -Pattern "https?://[^ ]+" -AllMatches | Select-Object -ExpandProperty Matches | Select-Object -ExpandProperty Value -Unique
 ```
 
 Categorise every URL:
@@ -275,8 +315,8 @@ For each hardcoded key or credential found:
 | Type | Static Finding | Dynamic Verification |
 |------|---------------|---------------------|
 | Google API key | `AIza...` | `curl "https://maps.googleapis.com/maps/api/geocode/json?address=test&key=<KEY>"` |
-| AWS key | `AKIA...` | `aws sts get-caller-identity --no-verify-ssl` |
-| Firebase key | firebaseio URL | `GET https://<project>.firebaseio.com/.json` |
+| AWS key / Cognito Pool | `AKIA...` or Cognito ID | `aws sts get-caller-identity`, check IAM roles/permissions using tools like `pacu` |
+| Firebase key | API key or firebaseio URL | Check read/write access and over-privileged scoped access to IAM/RTDB/Firestore |
 | Stripe key | `sk_live_...` | `curl https://api.stripe.com/v1/charges -u <KEY>:` |
 | JWT secret | static signing key | Forge token, change claims |
 | Hardcoded creds | username/password | Try against login endpoint |
@@ -349,57 +389,68 @@ Priority items a pentester must trace at runtime:
 
 Re-sweep every area from scratch. Do not rely on memory — run fresh greps. Missing a finding here means it is missed forever.
 
-```bash
+```powershell
+$sources = Get-ChildItem -Path <jadx_output>\sources -Filter *.java -Recurse
+$res = Get-ChildItem -Path <apktool_output>\res -File -Recurse
+
 # === SECRETS & HARDCODED VALUES ===
-grep -rn "password\|passwd\|secret\|api_key\|apikey\|token\|credential\|private_key\|access_key" <jadx_output>/sources/ --include="*.java" -i
-grep -rn "BuildConfig\." <jadx_output>/sources/ --include="*.java"
-grep -rn "AIza\|AKIA\|sk_live\|pk_live\|SG\.\|eyJ\|hooks\.slack\.com\|BEGIN.*PRIVATE KEY" <jadx_output>/sources/ --include="*.java"
-grep -rn "password\|secret\|token\|key" <apktool_output>/res/values/strings.xml -i
+$sources | Select-String -Pattern "(?i)password|passwd|secret|api_key|apikey|token|credential|private_key|access_key"
+$sources | Select-String -Pattern "BuildConfig\."
+$sources | Select-String -Pattern "AIza|AKIA|sk_live|pk_live|SG\.|eyJ|hooks\.slack\.com|BEGIN.*PRIVATE KEY"
+Select-String -Path <apktool_output>\res\values\strings.xml -Pattern "(?i)password|secret|token|key"
 
 # === ALL URLS (hardcoded, concatenated, all schemes) ===
-grep -rn "http://\|https://\|ws://\|wss://\|ftp://" <jadx_output>/sources/ --include="*.java"
-grep -rn "http://\|https://" <apktool_output>/res/ -r
-grep -rn "http://\|https://" <apktool_output>/assets/ -r
-grep -rn "\.firebaseio\.com\|\.amazonaws\.com\|\.blob\.core\.windows\.net\|storage\.googleapis\.com" <jadx_output>/sources/ --include="*.java"
-grep -rn "staging\.\|dev\.\|qa\.\|test\.\|uat\.\|sandbox\.\|preprod\.\|localhost\|127\.0\.0\.1" <jadx_output>/sources/ --include="*.java" -i
-grep -rn "10\.\d\+\.\d\+\.\d\+\|192\.168\.\|172\.16\.\|172\.17\.\|172\.18\." <jadx_output>/sources/ --include="*.java"
+$sources | Select-String -Pattern "http://|https://|ws://|wss://|ftp://"
+$res | Select-String -Pattern "http://|https://"
+Get-ChildItem -Path <apktool_output>\assets -File -Recurse | Select-String -Pattern "http://|https://"
+$sources | Select-String -Pattern "\.firebaseio\.com|\.amazonaws\.com|\.blob\.core\.windows\.net|storage\.googleapis\.com"
+$sources | Select-String -Pattern "(?i)staging\.|dev\.|qa\.|test\.|uat\.|sandbox\.|preprod\.|localhost|127\.0\.0\.1"
+$sources | Select-String -Pattern "10\.\d+\.\d+\.\d+|192\.168\.|172\.16\.|172\.17\.|172\.18\."
 # React Native bundle
-grep -o 'https\?://[^"'\'' >]*' <apktool_output>/assets/index.android.bundle 2>/dev/null | sort -u
+Select-String -Path <apktool_output>\assets\index.android.bundle -Pattern "https?://[^\"' >]*" -AllMatches | Select-Object -ExpandProperty Matches | Select-Object -ExpandProperty Value -Unique
 
 # === CRYPTO ===
-grep -rn "Cipher\.getInstance\|SecretKeySpec\|IvParameterSpec\|MessageDigest\.getInstance\|KeyGenerator\|KeyPairGenerator\|SecureRandom\|new Random()\|Math\.random" <jadx_output>/sources/ --include="*.java"
-grep -rn "DES\|RC4\|MD5\|SHA-1\|SHA1\|AES/ECB\|AES\|RSA" <jadx_output>/sources/ --include="*.java"
+$sources | Select-String -Pattern "Cipher\.getInstance|SecretKeySpec|IvParameterSpec|MessageDigest\.getInstance|KeyGenerator|KeyPairGenerator|SecureRandom|new Random\(\)|Math\.random"
+$sources | Select-String -Pattern "DES|RC4|MD5|SHA-1|SHA1|AES/ECB|AES|RSA"
 
 # === NETWORK TRUST CONFIG ===
-grep -rn "TrustManager\|X509TrustManager\|HostnameVerifier\|SSLContext\|checkClientTrusted\|checkServerTrusted\|onReceivedSslError\|ALLOW_ALL\|setHostnameVerifier" <jadx_output>/sources/ --include="*.java"
-grep -rn "CertificatePinner\|pin=sha256\|TrustKit" <jadx_output>/sources/ --include="*.java"
+$sources | Select-String -Pattern "TrustManager|X509TrustManager|HostnameVerifier|SSLContext|checkClientTrusted|checkServerTrusted|onReceivedSslError|ALLOW_ALL|setHostnameVerifier"
+$sources | Select-String -Pattern "CertificatePinner|pin=sha256|TrustKit"
 
-# === STORAGE ===
-grep -rn "getSharedPreferences\|EncryptedSharedPreferences\|SQLiteOpenHelper\|getExternalFilesDir\|getExternalStorageDirectory\|openFileOutput\|MODE_WORLD" <jadx_output>/sources/ --include="*.java"
-grep -rn "CookieManager\|setCookie\|FLAG_SECURE\|Log\.d\|Log\.v\|Log\.i\|Log\.w\|Log\.e\|System\.out\.print" <jadx_output>/sources/ --include="*.java"
+# === STORAGE & LEAKAGE (TAPJACKING) ===
+$sources | Select-String -Pattern "getSharedPreferences|EncryptedSharedPreferences|SQLiteOpenHelper|getExternalFilesDir|getExternalStorageDirectory|openFileOutput|MODE_WORLD"
+$sources | Select-String -Pattern "CookieManager|setCookie|FLAG_SECURE|Log\.d|Log\.v|Log\.i|Log\.w|Log\.e|System\.out\.print|filterTouchesWhenObscured|SYSTEM_ALERT_WINDOW|CryptoObject"
 
-# === WEBVIEW ===
-grep -rn "setJavaScriptEnabled\|addJavascriptInterface\|setAllowFileAccess\|setAllowUniversalAccessFromFileURLs\|setAllowFileAccessFromFileURLs\|loadUrl\|onReceivedSslError\|MIXED_CONTENT_ALWAYS_ALLOW" <jadx_output>/sources/ --include="*.java"
+# === WEBVIEW & WEAK URL VALIDATION ===
+$sources | Select-String -Pattern "setJavaScriptEnabled|addJavascriptInterface|setAllowFileAccess|setAllowUniversalAccessFromFileURLs|setAllowFileAccessFromFileURLs|loadUrl|onReceivedSslError|MIXED_CONTENT_ALWAYS_ALLOW"
+$sources | Select-String -Pattern "shouldOverrideUrlLoading|startsWith\(`"http|contains\(`"http"
 
-# === INJECTION ===
-grep -rn "rawQuery\|execSQL\|Runtime\.exec\|ProcessBuilder\|openFile" <jadx_output>/sources/ --include="*.java"
+# === INJECTION & ZIPSLIP ===
+$sources | Select-String -Pattern "rawQuery|execSQL|SimpleSQLiteQuery|SupportSQLiteQuery|Runtime\.exec|ProcessBuilder|openFile"
+$sources | Select-String -Pattern "ZipInputStream|ZipEntry|getCanonicalPath"
 
-# === IPC ===
-grep -rn "PendingIntent\|FLAG_MUTABLE\|sendBroadcast\|startActivity\|DexClassLoader\|PathClassLoader\|loadLibrary" <jadx_output>/sources/ --include="*.java"
+# === IPC, INTENT REDIRECTION & URI THEFT ===
+$sources | Select-String -Pattern "PendingIntent|FLAG_MUTABLE|sendBroadcast|startActivity|DexClassLoader|PathClassLoader|loadLibrary|registerReceiver"
+$sources | Select-String -Pattern "getParcelableExtra|getExtras\(\)\.get\(Intent\.EXTRA_INTENT\)|startActivity\(Intent\)|FLAG_GRANT_READ_URI_PERMISSION|RECEIVER_EXPORTED"
+
+# === MANIFEST SECRETS & HIJACKING ===
+Select-String -Path <apktool_output>\AndroidManifest.xml -Pattern "<meta-data|taskAffinity|launchMode=`"single|allowBackup=`"true|debuggable=`"true"
 
 # === DEVELOPER ARTIFACTS ===
-grep -rn "TODO\|FIXME\|HACK\|XXX\|TEMP\|DEBUG\|test@\|admin\|password123" <jadx_output>/sources/ --include="*.java" -i
+$sources | Select-String -Pattern "(?i)TODO|FIXME|HACK|XXX|TEMP|DEBUG|test@|admin|password123"
 
 # === NATIVE LIBS — re-run for every .so in all ABI folders ===
-for so in <apktool_output>/lib/**/*.so; do
-  echo "=== $so ==="
-  rabin2 -zz "$so" | grep -iE "http|https|key|secret|token|pass|auth|BEGIN|frida|xposed|substrate|root|su "
-done
+$soFiles = Get-ChildItem -Path <apktool_output>\lib -Filter *.so -Recurse
+foreach ($so in $soFiles) {
+    Write-Host "=== $($so.FullName) ==="
+    rabin2 -zz $so.FullName | Select-String -Pattern "(?i)http|https|key|secret|token|pass|auth|BEGIN|frida|xposed|substrate|root|su "
+}
 
 # Binary protection flags summary across all libs
-for so in <apktool_output>/lib/**/*.so; do
-  echo "=== $so ===" && rabin2 -I "$so" | grep -E "pic|canary|nx|relro|stripped"
-done
+foreach ($so in $soFiles) {
+    Write-Host "=== $($so.FullName) ==="
+    rabin2 -I $so.FullName | Select-String -Pattern "pic|canary|nx|relro|stripped"
+}
 ```
 
 Check ALL of the following file types you may not have read yet:
