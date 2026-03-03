@@ -159,18 +159,18 @@ Based on the technology stack detected in Phase 1, extract framework-specific lo
 
 **If React Native (Hermes engine detected):**
 If `lib/*/libhermes.so` is present, `index.android.bundle` is likely compiled Hermes bytecode rather than plain JavaScript.
-```bash
+```powershell
 # Decompile Hermes bytecode to readable JS
-<skill_dir>/tools/hermes-dec/hbc-decompiler <out>/apktool_output/assets/index.android.bundle <out>/hermes_output/
+hbc-decompiler <out>\apktool_output\assets\index.android.bundle <out>\hermes_output\
 ```
 *Note: Use the decompiled JS in `<out>/hermes_output/` to inspect strings, endpoints, and logic instead of grep-ing the binary bundle.* 
 
 **If Flutter:**
 If `lib/*/libflutter.so` and `libapp.so` are present, `libapp.so` contains compiled Dart AOT code.
-```bash
+```powershell
 # Identify architecture (e.g., arm64-v8a)
 # Run Blutter on the directory containing libapp.so and libflutter.so
-python <skill_dir>/tools/blutter/blutter.py <out>/apktool_output/lib/<architecture> <out>/blutter_output/
+python <skill_dir>\tools\blutter\blutter.py <out>\apktool_output\lib\<architecture> <out>\blutter_output\
 ```
 *Note: Blutter extracts Dart classes, object definitions, and strings. Browse `<out>/blutter_output/` for API endpoints, hardcoded credentials, and business logic.*
 

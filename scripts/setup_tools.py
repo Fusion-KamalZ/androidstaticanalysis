@@ -306,39 +306,43 @@ def install_blutter(force: bool) -> bool:
         return False
 
 
-def install_hermes_dec(force: bool) -> bool:
-    """Install hermes-dec (hbc-decompiler) into tools/hermes-dec/."""
-    dest_dir = TOOLS_DIR / "hermes-dec"
-    sentinel = dest_dir / "hbc-decompiler.exe" if sys.platform == "win32" else dest_dir / "hbc-decompiler"
-    dest_dir.mkdir(parents=True, exist_ok=True)
+def _check_pip_package(name: str) -> tuple[bool, str]:
+    """Check if a pip package is installed and return its version."""
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "pip", "show", name],
+            capture_output=True, text=True, timeout=10
+        )
+        if result.returncode == 0:
+            for line in result.stdout.splitlines():
+                if line.startswith("Version:"):
+                    return True, line.split(":", 1)[1].strip()
+            return True, "unknown"
+        return False, ""
+    except Exception:
+        return False, ""
 
-    if not force and sentinel.exists():
-        _print("✅", f"hermes-dec already installed  →  {sentinel}")
+
+def install_hermes_dec(force: bool) -> bool:
+    """Install hermes-dec via pip."""
+    ok, ver = _check_pip_package("hermes-dec")
+    if not force and ok:
+        _print("✅", f"hermes-dec already installed  →  v{ver}")
         return True
 
     try:
-        release = _get_latest_release("P1sec/hermes-dec")
-        tag = release["tag_name"]
-        
-        assets = {a["name"]: a["browser_download_url"] for a in release.get("assets", [])}
-        
-        # Look for Windows executable
-        exe_name = next((n for n in assets if "windows" in n.lower() and n.endswith(".exe")), 
-                        next((n for n in assets if n.endswith(".exe")), None))
-                        
-        if not exe_name:
-            _print("❌", "hermes-dec: no Windows .exe asset found in latest release.")
+        _print("⬇️ ", "Installing hermes-dec via pip...")
+        result = subprocess.run(
+            [sys.executable, "-m", "pip", "install", "-U", "hermes-dec"],
+            capture_output=True, text=True, timeout=60
+        )
+        if result.returncode == 0:
+            _, new_ver = _check_pip_package("hermes-dec")
+            _print("✅", f"hermes-dec v{new_ver} installed.")
+            return True
+        else:
+            _print("❌", f"pip install hermes-dec failed:\n{result.stderr}")
             return False
-
-        exe_url = assets[exe_name]
-        _download(exe_url, sentinel, f"hermes-dec {tag}")
-        
-        # On Linux/macos make it executable
-        if sys.platform != "win32":
-            sentinel.chmod(sentinel.stat().st_mode | 0o111)
-
-        _print("✅", f"hermes-dec {tag} installed  →  {dest_dir}")
-        return True
     except Exception as exc:
         _print("❌", f"hermes-dec install FAILED: {exc}")
         return False
@@ -355,7 +359,6 @@ def _check_status() -> None:
         "jadx":       (TOOLS_DIR / "jadx" / "bin" / "jadx.bat", "latest"),
         "radare2":    (TOOLS_DIR / "radare2" / "bin" / "rabin2.exe", RADARE2_VERSION),
         "blutter":    (TOOLS_DIR / "blutter" / "blutter.py", "main"),
-        "hermes-dec": (TOOLS_DIR / "hermes-dec" / ("hbc-decompiler.exe" if sys.platform == "win32" else "hbc-decompiler"), "latest"),
     }
     all_ok = True
     for name, (sentinel, ver) in tools.items():
@@ -364,6 +367,14 @@ def _check_status() -> None:
         else:
             _print("❌", f"{name:<10}  NOT INSTALLED  (expected: {sentinel})")
             all_ok = False
+            
+    # Check PIP packages
+    ok, ver = _check_pip_package("hermes-dec")
+    if ok:
+        _print("✅", f"{'hermes-dec':<10}  v{ver:<12}  → (pip package)")
+    else:
+        _print("❌", f"{'hermes-dec':<10}  NOT INSTALLED  (expected: pip package)")
+        all_ok = False
     print()
     if all_ok:
         _print("✅", "All tools present. Use --force to re-download.")
