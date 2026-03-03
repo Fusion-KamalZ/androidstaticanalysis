@@ -19,7 +19,7 @@ What to extract during static analysis that fuels further investigation. Collect
 | Admin/internal | `/admin`, `/debug`, `/swagger`, `/api-docs`, `/actuator` |
 | Payment gateways | Stripe, Razorpay, PayPal, Adyen endpoints |
 
-**Grep:** `http://\|https://\|ws://\|wss://`, `.firebaseio.com`, `/api/\|/v1/\|/v2/\|/graphql`, `staging.\|dev.\|test.`
+**Search:** `Select-String -Pattern "http://|https://|ws://|wss://"`, `\.firebaseio\.com`, `/api/|/v1/|/v2/|/graphql`, `staging\.|dev\.|test\.`
 
 **MobSF fields:** `urls`, `domains`, `firebase_urls`
 
@@ -107,7 +107,7 @@ What to extract during static analysis that fuels further investigation. Collect
 | Feature flags | Remote config, SharedPrefs, BuildConfig | Hidden features, kill switches |
 | Database schemas | Room @Entity, CREATE statements | Sensitive columns |
 
-**Grep:** `TODO\|FIXME\|HACK\|XXX`, `10\.\d+\.\d+\.\d+`, `BuildConfig\.(DEBUG\|API\|KEY\|SECRET\|URL\|TOKEN)`
+**Search:** `Select-String -Pattern "(?i)TODO|FIXME|HACK|XXX"`, `10\.\d+\.\d+\.\d+`, `BuildConfig\.(DEBUG|API|KEY|SECRET|URL|TOKEN)`
 
 ---
 

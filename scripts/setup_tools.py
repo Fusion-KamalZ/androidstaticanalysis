@@ -2,7 +2,8 @@
 """
 setup_tools.py — First-time prerequisite installer for Android Static Analysis Skill
 ======================================================================================
-Downloads apktool, jadx, and radare2 into the skill's tools/ directory.
+Downloads apktool, jadx, radare2, blutter, and hermes-dec into the skill's tools/ directory.
+Also verifies Semgrep and Java availability.
 
 Usage:
     python setup_tools.py           # Install missing tools, skip installed ones
@@ -107,6 +108,26 @@ def _check_java() -> tuple[bool, str]:
     except (FileNotFoundError, subprocess.TimeoutExpired):
         return False, ""
 
+
+def _check_semgrep() -> tuple[bool, str]:
+    """Return (available, version_string) for semgrep on PATH."""
+    try:
+        if sys.platform == "win32":
+            cmd = ["semgrep.exe", "--version"]
+        else:
+            cmd = ["semgrep", "--version"]
+            
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if result.returncode == 0:
+            return True, result.stdout.strip()
+        return False, ""
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return False, ""
 
 # ──────────────────────────────────────────────
 # Tool installers
@@ -244,6 +265,85 @@ def install_radare2(force: bool) -> bool:
         return False
 
 
+def install_blutter(force: bool) -> bool:
+    """Install blutter (latest main zip) into tools/blutter/."""
+    dest_dir = TOOLS_DIR / "blutter"
+    sentinel = dest_dir / "blutter.py"
+    dest_dir.mkdir(parents=True, exist_ok=True)
+
+    if not force and sentinel.exists():
+        _print("✅", f"blutter already installed  →  {sentinel}")
+        return True
+
+    try:
+        zip_url = "https://github.com/worawit/blutter/archive/refs/heads/main.zip"
+        tmp_zip = dest_dir / "_blutter_tmp.zip"
+        _download(zip_url, tmp_zip, "blutter main branch")
+
+        # Clear old contents
+        for item in dest_dir.iterdir():
+            if item != tmp_zip:
+                if item.is_dir():
+                    shutil.rmtree(item)
+                else:
+                    item.unlink()
+
+        _extract_zip(tmp_zip, dest_dir)
+        tmp_zip.unlink(missing_ok=True)
+
+        # Flatten blutter-main dir
+        subdirs = [d for d in dest_dir.iterdir() if d.is_dir()]
+        if len(subdirs) == 1 and not sentinel.exists():
+            subdir = subdirs[0]
+            for item in subdir.iterdir():
+                shutil.move(str(item), str(dest_dir / item.name))
+            subdir.rmdir()
+
+        _print("✅", f"blutter installed  →  {dest_dir}")
+        return True
+    except Exception as exc:
+        _print("❌", f"blutter install FAILED: {exc}")
+        return False
+
+
+def install_hermes_dec(force: bool) -> bool:
+    """Install hermes-dec (hbc-decompiler) into tools/hermes-dec/."""
+    dest_dir = TOOLS_DIR / "hermes-dec"
+    sentinel = dest_dir / "hbc-decompiler.exe" if sys.platform == "win32" else dest_dir / "hbc-decompiler"
+    dest_dir.mkdir(parents=True, exist_ok=True)
+
+    if not force and sentinel.exists():
+        _print("✅", f"hermes-dec already installed  →  {sentinel}")
+        return True
+
+    try:
+        release = _get_latest_release("P1sec/hermes-dec")
+        tag = release["tag_name"]
+        
+        assets = {a["name"]: a["browser_download_url"] for a in release.get("assets", [])}
+        
+        # Look for Windows executable
+        exe_name = next((n for n in assets if "windows" in n.lower() and n.endswith(".exe")), 
+                        next((n for n in assets if n.endswith(".exe")), None))
+                        
+        if not exe_name:
+            _print("❌", "hermes-dec: no Windows .exe asset found in latest release.")
+            return False
+
+        exe_url = assets[exe_name]
+        _download(exe_url, sentinel, f"hermes-dec {tag}")
+        
+        # On Linux/macos make it executable
+        if sys.platform != "win32":
+            sentinel.chmod(sentinel.stat().st_mode | 0o111)
+
+        _print("✅", f"hermes-dec {tag} installed  →  {dest_dir}")
+        return True
+    except Exception as exc:
+        _print("❌", f"hermes-dec install FAILED: {exc}")
+        return False
+
+
 # ──────────────────────────────────────────────
 # Status check (--check mode)
 # ──────────────────────────────────────────────
@@ -251,9 +351,11 @@ def install_radare2(force: bool) -> bool:
 def _check_status() -> None:
     """Print current installation status for all tools — no downloads."""
     tools = {
-        "apktool": (TOOLS_DIR / "apktool" / "apktool.jar", APKTOOL_VERSION),
-        "jadx":    (TOOLS_DIR / "jadx" / "bin" / "jadx.bat",       "latest"),
-        "radare2": (TOOLS_DIR / "radare2" / "bin" / "rabin2.exe",   RADARE2_VERSION),
+        "apktool":    (TOOLS_DIR / "apktool" / "apktool.jar", APKTOOL_VERSION),
+        "jadx":       (TOOLS_DIR / "jadx" / "bin" / "jadx.bat", "latest"),
+        "radare2":    (TOOLS_DIR / "radare2" / "bin" / "rabin2.exe", RADARE2_VERSION),
+        "blutter":    (TOOLS_DIR / "blutter" / "blutter.py", "main"),
+        "hermes-dec": (TOOLS_DIR / "hermes-dec" / ("hbc-decompiler.exe" if sys.platform == "win32" else "hbc-decompiler"), "latest"),
     }
     all_ok = True
     for name, (sentinel, ver) in tools.items():
@@ -299,6 +401,14 @@ def main() -> int:
     else:
         _print("⚠️ ", "WARNING: 'java' not found on PATH.")
         _print("   ", "apktool and jadx require Java 8+. Install JDK and retry.")
+        
+    # Semgrep check
+    semgrep_ok, semgrep_ver = _check_semgrep()
+    if semgrep_ok:
+        _print("✅", f"Semgrep: {semgrep_ver}")
+    else:
+        _print("⚠️ ", "WARNING: 'semgrep' not found on PATH.")
+        _print("   ", "Install via 'pip install semgrep' for enhanced data-flow analysis.")
     print()
 
     # --check mode: show status only, no downloads
@@ -318,6 +428,14 @@ def main() -> int:
     print()
     print("── radare2 ─────────────────────────────────────────────")
     results["radare2"] = install_radare2(args.force)
+
+    print()
+    print("── blutter ─────────────────────────────────────────────")
+    results["blutter"] = install_blutter(args.force)
+
+    print()
+    print("── hermes-dec ──────────────────────────────────────────")
+    results["hermes-dec"] = install_hermes_dec(args.force)
 
     print()
     failed = [name for name, ok in results.items() if not ok]

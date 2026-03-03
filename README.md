@@ -63,51 +63,6 @@ The final structure should be:
 
 ---
 
-## First-Time Tool Setup
-
-After cloning, run the prerequisite setup script **once**. It automatically downloads apktool, jadx, and radare2 into the `tools/` folder:
-
-```powershell
-# Windows
-python "$env:USERPROFILE\.gemini\antigravity\skills\androidstaticanalysis\scripts\setup_tools.py"
-```
-
-```bash
-# macOS / Linux
-python ~/.gemini/antigravity/skills/androidstaticanalysis/scripts/setup_tools.py
-```
-
-Expected output (first run):
-
-```
-╔══════════════════════════════════════════════════════╗
-║   Android Static Analysis — Prerequisite Setup      ║
-╚══════════════════════════════════════════════════════╝
-  Tools directory: ...
-
-── apktool ──────────────────────────────────────────────
-  ⬇️   Downloading apktool 2.9.3 ...
-  ✅  apktool 2.9.3 installed
-
-── jadx ─────────────────────────────────────────────────
-  ⬇️   Downloading jadx v1.5.x ...
-  ✅  jadx v1.5.x installed
-
-── radare2 ──────────────────────────────────────────────
-  ⬇️   Downloading radare2 6.1.0 ...
-  ✅  radare2 6.1.0 installed
-
-  ✅  All tools ready. You can now run the Android Static Analysis Skill.
-```
-
-Subsequent runs detect installed tools instantly (idempotent). To force a full re-download:
-
-```bash
-python setup_tools.py --force
-```
-
----
-
 ## Usage & Prompt Examples
 
 1. Open Antigravity and start a new conversation.

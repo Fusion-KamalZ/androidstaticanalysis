@@ -117,7 +117,7 @@ Aligned with **MASVS v2.x / MASTG v1-v2**. Reference: [OWASP MAS](https://mas.ow
 | Q-05 | SDKs configured securely | 0066 | ✓ | ✓ | Analytics/ad data collection, crash PII |
 | Q-06 | Force update mechanism | 0067 | | ✓ | Play In-App Updates or custom version check |
 | Q-07 | No remote code loading without integrity | 0068 | ✓ | ✓ | DexClassLoader, PathClassLoader, external loadLibrary |
-| Q-08 | SQL injection prevented | 0069 | ✓ | ✓ | String concat in rawQuery/execSQL |
+| Q-08 | SQL injection prevented | 0069 | ✓ | ✓ | String concat in rawQuery/execSQL/Room SimpleSQLiteQuery |
 | Q-09 | No command injection | 0070 | ✓ | ✓ | Runtime.exec, ProcessBuilder with user input |
 | Q-10 | Input validation | 0071 | ✓ | ✓ | Untrusted data in file paths, HTML, intents, reflection |
 | Q-11 | Exception handling sanitized | 0072 | ✓ | ✓ | Stack traces with internal paths/SQL/keys |
